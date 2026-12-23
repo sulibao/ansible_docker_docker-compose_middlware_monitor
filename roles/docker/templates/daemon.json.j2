@@ -1,14 +1,12 @@
 {
-  "registry-mirrors": [
-    "http://hub-mirror.c.163.com"
-  ],
+  "registry-mirrors": [{% for mirror in docker_registry_mirrors %}{% if not loop.first %}, {% endif %}"{{ mirror }}"{% endfor %}],
   "data-root": "{{ docker_data_dir }}",
-  "max-concurrent-downloads": 10,
-  "live-restore": true,
-  "log-level": "warn",
+  "max-concurrent-downloads": {{ docker_max_concurrent_downloads }},
+  "live-restore": {{ 'true' if (docker_live_restore | bool) else 'false' }},
+  "log-level": "{{ docker_log_level }}",
   "log-opts": {
-    "max-size": "1000m",
-    "max-file": "1"
+    "max-size": "{{ docker_log_max_size }}",
+    "max-file": {{ docker_log_max_file }}
   },
-  "exec-opts": ["native.cgroupdriver=systemd"]
+  "exec-opts": ["native.cgroupdriver={{ docker_cgroupdriver }}"]
 }

@@ -2,6 +2,16 @@
 
 This document is intended to explain how to use Ansible, Docker, and Docker Compose to quickly deploy a highly available and distributed Minio cluster with four replicas.
 
+## Overall flow
+
+1. `setup.sh` prepares Docker, Docker Compose, and the Ansible container on the control node and generates the deployment SSH key.
+2. `ssh-access.yml` scans and records target host keys, then distributes the public key to root on all MinIO nodes.
+3. `docker.yml` installs Docker and Docker Compose on the `minio_others` group (`minio01` is the control node, prepared by `setup.sh`).
+4. `minio.yml`
+   - `hosts`: builds `minio1`..`minioN` aliases from the `minio01 + minio_others` host order and writes them to `/etc/hosts`.
+   - `minio`: creates the data directory, renders `docker-compose.yml`, and starts distributed MinIO with `docker-compose up -d`.
+5. Each container uses `network_mode: host` and forms the erasure-coded cluster through `minio{1...N}:9000`.
+
 ## Example server list
 
 | IP                     | purpose|
@@ -17,49 +27,81 @@ This document is intended to explain how to use Ansible, Docker, and Docker Comp
 
 ### Modify variables file "./group_vars/all.yml"
 
-```bash
-# docker's data directory
-docker_data_dir: /app/docker_data   
-# minio data directory
-minio_data: /app/minio_data   
-# minio access port
-minio_port: 9000       
-# minio-console access port      
-minio_console_port: 9001      
-# minio image
+```yaml
+# Docker data directory
+docker_data_dir: /app/docker_data
+# Root password used only for initial SSH key distribution.
+# Leave empty and pass it through the SSH_PASS environment variable.
+ssh_pass: ""
+# Whether setup.sh stops and disables firewalld on the control node
+manage_firewall: true
+
+# MinIO data directory
+minio_data: /app/minio_data
+# MinIO API port
+minio_port: 9000
+# MinIO console port
+minio_console_port: 9001
+# MinIO image
 image_minio: "registry.cn-chengdu.aliyuncs.com/su03/minio:RELEASE.2024-05-28T17-19-04Z"
-# minio-ak
-minio_ak: "admin"  
-# minio-sk  
-minio_sk: "admin@2025"   
+# MinIO root credentials (change them in production)
+minio_ak: "admin"
+minio_sk: "admin@2025"
+
+# Optional Docker offline package settings (defaults are sufficient)
+docker_version: "27.2.0"
+docker_package_url_x86: "https://sulibao.oss-cn-chengdu.aliyuncs.com/docker/amd/docker-27.2.0.tgz"
+docker_package_url_arm: "https://sulibao.oss-cn-chengdu.aliyuncs.com/docker/arm/docker-27.2.0.tgz"
+docker_package_sha256_x86: ""
+docker_package_sha256_arm: ""
 ```
 
 ### Modify ansible host list
 
-```bash
-# The following are the IP addresses of the 4 nodes for deploying Minio
-[minio01]  
+```ini
+# The following are the IP addresses of the 4 nodes for deploying MinIO
+[minio01]
 192.168.2.190
-[minio_others01]
+[minio_others]
 192.168.2.191
-[minio_others02]
 192.168.2.192
-[minio_others03]
 192.168.2.193
+
+[minio:children]
+minio01
+minio_others
 ```
 
-### Modify the install file setup.sh
+### Configure the SSH password
 
-```bash
-vim setup.sh
-# This should be filled in with the password of the server's root user.
-export ssh_pass="sulibao"     
+The root password must be the same on all target hosts. Pass it through an environment variable only for the initial run so no password is committed:
+
+```sh
+SSH_PASS='your-password' bash setup.sh
 ```
+
+You can also set `ssh_pass` in `group_vars/all.yml`.
 
 ## Install
 
-```
+```sh
 bash setup.sh
+```
+
+The script prepares Docker/Ansible on the control node, distributes the SSH key, installs Docker/Compose on the other nodes, and finally runs `minio.yml`.
+
+## Useful checks
+
+```bash
+# Container status on any node
+docker ps
+docker logs minio_data-minio-1
+
+# Check node aliases
+getent hosts minio1 minio2 minio3 minio4
+
+# Check rendered Compose file
+cat /app/minio_data/docker-compose.yml
 ```
 
 ## Verification after Installation

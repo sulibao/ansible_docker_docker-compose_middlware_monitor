@@ -1,0 +1,20 @@
+---
+docker_data_dir: /app/docker_data
+docker_version: "27.2.0"
+docker_package_url_x86: "https://sulibao.oss-cn-chengdu.aliyuncs.com/docker/amd/docker-27.2.0.tgz"
+docker_package_url_arm: "https://sulibao.oss-cn-chengdu.aliyuncs.com/docker/arm/docker-27.2.0.tgz"
+docker_package_sha256_x86: ""
+docker_package_sha256_arm: ""
+
+manage_firewall: true
+manage_selinux: true
+manage_swap: true
+
+docker_registry_mirrors:
+  - "http://hub-mirror.c.163.com"
+docker_max_concurrent_downloads: 10
+docker_live_restore: true
+docker_log_level: "warn"
+docker_log_max_size: "1000m"
+docker_log_max_file: 1
+docker_cgroupdriver: "systemd"

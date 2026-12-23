@@ -2,6 +2,16 @@
 
 本文档用于说明如何使用ansible+docker+docker-compose快速部署一个包含4个副本的minio高可用分布式集群。
 
+## 整体逻辑
+
+1. `setup.sh` 在控制节点准备 Docker、Docker Compose 和 Ansible 容器，生成部署 SSH 密钥。
+2. `ssh-access.yml` 扫描并记录目标主机指纹，向所有 MinIO 节点的 root 分发公钥。
+3. `docker.yml` 在 `minio_others` 组节点安装 Docker 和 Docker Compose（`minio01` 作为控制节点由 `setup.sh` 安装）。
+4. `minio.yml`
+   - `hosts`：根据 `minio01 + minio_others` 主机顺序生成 `minio1`、`minio2`、`minio3`、`minio4` 写入 `/etc/hosts`。
+   - `minio`：创建数据目录、渲染 `docker-compose.yml`，并通过 `docker-compose up -d` 启动分布式 MinIO。
+5. 各节点容器使用 `network_mode: host`，通过 `minio{1...N}:9000` 组成多节点纠删码集群。
+
 ## 示例服务器列表
 
 | IP                     | 用途   |
@@ -17,41 +27,72 @@
 
 ### 修改变量文件group_vars/all.yml
 
-```
-docker_data_dir: /app/docker_data   #docker数据目录
-minio_data: /app/minio_data    #minio数据目录
-minio_port: 9000              #minio端口
-minio_console_port: 9001      #minio-console端口
+```yaml
+docker_data_dir: /app/docker_data   # docker数据目录
+ssh_pass: ""                        # 首次分发公钥使用的root密码，推荐用 SSH_PASS 环境变量传入
+manage_firewall: true               # 是否由 setup.sh 关闭控制节点 firewalld
+
+minio_data: /app/minio_data         # minio数据目录
+minio_port: 9000                    # minio API端口
+minio_console_port: 9001            # minio console端口
 image_minio: "registry.cn-chengdu.aliyuncs.com/su03/minio:RELEASE.2024-05-28T17-19-04Z"
-# minio镜像
-minio_ak: "admin"    #minio-ak
-minio_sk: "admin@2025"   #minio-sk
+minio_ak: "admin"                   # minio root user，生产环境请修改
+minio_sk: "admin@2025"              # minio root password，生产环境请修改
+
+# 可选：Docker 离线包配置，默认值即可
+docker_version: "27.2.0"
+docker_package_url_x86: "https://sulibao.oss-cn-chengdu.aliyuncs.com/docker/amd/docker-27.2.0.tgz"
+docker_package_url_arm: "https://sulibao.oss-cn-chengdu.aliyuncs.com/docker/arm/docker-27.2.0.tgz"
+docker_package_sha256_x86: ""
+docker_package_sha256_arm: ""
 ```
 
 ### 修改ansible主机清单
 
-```
-[minio01]  #以下为部署minio的4个节点的IP地址
+```ini
+# 以下为部署minio的4个节点的IP地址
+[minio01]
 192.168.2.190
-[minio_others01]
+[minio_others]
 192.168.2.191
-[minio_others02]
 192.168.2.192
-[minio_others03]
 192.168.2.193
+
+[minio:children]
+minio01
+minio_others
 ```
 
-### 修改setup.sh安装脚本
+### 配置SSH密码
 
+所有目标节点 root 密码需要一致。推荐只在首次执行时通过环境变量传入，避免把密码写入仓库：
+
+```sh
+SSH_PASS='your-password' bash setup.sh
 ```
-vim setup.sh
-export ssh_pass="sulibao"     #这应该是服务器root用户的密码
-```
+
+也可以在 `group_vars/all.yml` 中设置 `ssh_pass`。
 
 ## 安装
 
-```
+```sh
 bash setup.sh
+```
+
+脚本会依次在控制节点准备 Docker/Ansible 容器，分发 SSH 公钥，安装其他节点 Docker/Compose，最后执行 `minio.yml`。
+
+## 常用检查
+
+```bash
+# 在任意节点查看容器状态
+docker ps
+docker logs minio_data-minio-1
+
+# 查看节点别名
+getent hosts minio1 minio2 minio3 minio4
+
+# 查看 Compose 配置
+cat /app/minio_data/docker-compose.yml
 ```
 
 ## 安装后的验证
