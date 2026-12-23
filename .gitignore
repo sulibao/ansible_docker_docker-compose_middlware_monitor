@@ -1,0 +1,9 @@
+/log/
+/.ansible_ssh/
+*.retry
+.ansible/
+packages/docker/x86/
+packages/docker/arm/
+packages/docker/arm64/
+roles/docker/files/
+targets.json

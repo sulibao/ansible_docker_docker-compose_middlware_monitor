@@ -1,18 +1,23 @@
-- name: ensure dir for install
+---
+- name: Ensure install directory exists
   file:
     path: "{{ install_dir }}"
     state: directory
     mode: "0755"
 
-- name: copy docker-compose & vars file
+- name: Copy docker-compose file for node-exporter
   copy:
-    src: "{{ item }}"
-    dest: "{{ install_dir }}"
-  with_items:
-    - "docker-compose.yml"
-    - ".env"
+    src: docker-compose.yml
+    dest: "{{ install_dir }}/docker-compose.yml"
+    mode: "0644"
 
-- name: install node_exporter
-  shell: "docker-compose -f docker-compose.yml up -d"
+- name: Copy environment file for node-exporter
+  copy:
+    src: .env
+    dest: "{{ install_dir }}/.env"
+    mode: "0600"
+
+- name: Install node_exporter
+  command: docker-compose -f docker-compose.yml up -d
   args:
     chdir: "{{ install_dir }}"

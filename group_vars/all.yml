@@ -1,4 +1,25 @@
+# Docker 数据目录 / Docker data directory (monitor control node)
 docker_data_dir: /app/docker_data
+
+# 多节点 exporter 的 compose 文件目录 / Compose directory on exporter nodes
 install_dir: /root/deploy
+
+# 是否安装其他节点的 Docker/Compose 和 node-exporter
+# Install Docker/Compose and node-exporter on docker_nodes when true
 installExporters: false
-ssh_pass: sulibao
+
+# 首次分发 SSH 公钥时使用的 root 密码；留空并通过 SSH_PASS 环境变量传入
+# Only required when installExporters is true. Leave empty and export SSH_PASS.
+ssh_pass: ""
+
+# Docker 离线包配置 / Docker offline package settings
+docker_version: "27.2.0"
+docker_package_url_x86: "https://sulibao.oss-cn-chengdu.aliyuncs.com/docker/amd/docker-27.2.0.tgz"
+docker_package_url_arm: "https://sulibao.oss-cn-chengdu.aliyuncs.com/docker/arm/docker-27.2.0.tgz"
+docker_package_sha256_x86: ""
+docker_package_sha256_arm: ""
+
+# 宿主机安全配置开关；默认保持原有行为 / Keep original behavior by default
+manage_firewall: true
+manage_selinux: true
+manage_swap: true

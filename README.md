@@ -8,18 +8,39 @@ This document is intended to illustrate the rapid deployment of the monitoring s
 
 - Other nodes: node-exporter
 
+## Overall deployment flow
+
+1. `setup.sh` prepares Docker, Docker Compose, and the Ansible container on the monitoring control node.
+2. `targets.yml` runs the `target` role locally on the control node to generate `targets.json` from the `docker_cluster` inventory, which Prometheus uses through `file_sd_configs` to discover node-exporter targets.
+3. When `installExporters: true`:
+   - `ssh-access.yml` scans host keys and distributes the SSH public key to target nodes.
+   - `docker.yml` installs Docker and Docker Compose on `docker_nodes`.
+   - `other-exporter.yml` deploys node-exporter containers on `docker_nodes` through the `node-exporter` role.
+4. Finally `setup.sh` runs `docker-compose up -d` on the control node to start Prometheus, Alertmanager, Grafana, Pushgateway, Node Exporter, and Blackbox Exporter.
+
 ## Pre-installation inspection items
 
 ### ./group_vars/all.yml
 
-```bash
+```yaml
+# Docker data directory
 docker_data_dir: /app/docker_data
-# This is the directory where the docker-compose file for exporting when multiple nodes are installed should be stored.
+# Directory for the node-exporter compose files on remote nodes
 install_dir: /root/deploy
-# Does this control have any nodes other than the monitoring system control nodes that need to be installed? If yes, fill in "true"; if no, fill in "false". When it is "false", the docker_nodes in the hosts file should also be left empty or commented out.
+# Whether to install Docker/Compose and node-exporter on docker_nodes
 installExporters: false
-# This is the password for the node server when installing docker_nodes.
-ssh_pass: sulibao
+# Root password is only required when installExporters is true.
+# Leave empty and pass it through the SSH_PASS environment variable for the initial run.
+ssh_pass: ""
+# Whether setup.sh stops and disables firewalld on the control node
+manage_firewall: true
+
+# Optional Docker offline package settings (defaults are sufficient)
+docker_version: "27.2.0"
+docker_package_url_x86: "https://sulibao.oss-cn-chengdu.aliyuncs.com/docker/amd/docker-27.2.0.tgz"
+docker_package_url_arm: "https://sulibao.oss-cn-chengdu.aliyuncs.com/docker/arm/docker-27.2.0.tgz"
+docker_package_sha256_x86: ""
+docker_package_sha256_arm: ""
 ```
 
 ### .env
@@ -51,22 +72,15 @@ docker_main
 docker_nodes
 ```
 
-### setup.sh
+### SSH password configuration (only needed for remote exporters)
+
+When `installExporters: true` and `docker_nodes` contains hosts, the root password must be the same on all target hosts. Pass it through an environment variable only for the initial run so no password is committed:
 
 ```bash
-# This is the password for the node server when installing docker_nodes.
-export ssh_pass="sulibao" 
-.....
-function main() {
-  ......
-  const installExporters = true;  
-  # When there is only one node that needs to be monitored by node-exporter (that is, the IP of the docker_node in the hosts file is not defined), this option should be set to false.
-  if (installExporters) {
-    install_other_exporter();
-  }
-  ......
-}
+SSH_PASS='your-password' bash setup.sh
 ```
+
+You can also set `ssh_pass` in `group_vars/all.yml`. When `installExporters: false`, no SSH password is required.
 
 ### alertmanager.yml
 
@@ -110,7 +124,7 @@ Arm: https://sulibao.oss-cn-chengdu.aliyuncs.com/docker/arm/docker-27.2.0.tgz
 
 docker Installation package storage path (must be confirmed to be correct)：
 X86: ./packages/docker/x86/docker-27.2.0.tgz
-Arm: ./packages/docker/arm/docker-27.2.0.tgz
+Arm: ./packages/docker/arm64/docker-27.2.0.tgz
 
 The images involved in the monitor:
 Refer to the.env variable file
@@ -154,8 +168,10 @@ modules:
 ## Install & Use
 
 ```bash
-bash setup.sh / bash -x setup.sh          
+bash setup.sh
 ```
+
+> Make sure `monitor_host`, `grafana_user`, and `grafana_password` in `.env` are replaced with real values, and do not keep placeholder credentials in production.
 
 ## Dashboard JSON file
 

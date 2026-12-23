@@ -8,19 +8,38 @@
 
 - 其他节点node-exporter
 
+## 整体部署逻辑
+
+1. `setup.sh` 在监控控制节点准备 Docker、Docker Compose 和 Ansible 容器。
+2. `targets.yml` 在控制节点本地执行 `target` role，根据 `docker_cluster` 清单生成 `targets.json`，供 Prometheus 的 `file_sd_configs` 自动发现 node-exporter 目标。
+3. 当 `installExporters: true` 时：
+   - `ssh-access.yml` 扫描主机指纹并向目标节点分发 SSH 公钥。
+   - `docker.yml` 在 `docker_nodes` 节点安装 Docker 和 Docker Compose。
+   - `other-exporter.yml` 在 `docker_nodes` 节点通过 `node-exporter` role 启动 node-exporter 容器。
+4. `setup.sh` 最后在控制节点执行 `docker-compose up -d`，启动 Prometheus、Alertmanager、Grafana、Pushgateway、Node Exporter、Blackbox Exporter 等监控组件。
+
 ## 安装前检查项
 
 ### ./group_vars/all.yml
 
-```bash
+```yaml
 # 此项为存储docker数据的目录，请根据实际需求进行更改
 docker_data_dir: /app/docker_data
 # 此项为需要多节点安装exporter时的docker-compose文件存放目录
 install_dir: /root/deploy
 # 此项控制是否有除监控系统控制节点以外的节点要安装，有则填true，无则填false，为false的同时hosts文件中的docker_nodes也应该置空或注释
 installExporters: false
-# 此项为需要安装docker_nodes时的节点服务器密码
-ssh_pass: sulibao
+# 仅当 installExporters 为 true 时需要 root 密码；推荐仅在首次执行时通过 SSH_PASS 环境变量传入
+ssh_pass: ""
+# 是否由 setup.sh 关闭控制节点 firewalld
+manage_firewall: true
+
+# 可选：Docker 离线包配置，默认值即可
+docker_version: "27.2.0"
+docker_package_url_x86: "https://sulibao.oss-cn-chengdu.aliyuncs.com/docker/amd/docker-27.2.0.tgz"
+docker_package_url_arm: "https://sulibao.oss-cn-chengdu.aliyuncs.com/docker/arm/docker-27.2.0.tgz"
+docker_package_sha256_x86: ""
+docker_package_sha256_arm: ""
 ```
 
 ### .env
@@ -94,7 +113,7 @@ Arm: https://sulibao.oss-cn-chengdu.aliyuncs.com/docker/arm/docker-27.2.0.tgz
 
 docker安装包存放路径(必须确认正确)：
 X86: ./packages/docker/x86/docker-27.2.0.tgz
-Arm: ./packages/docker/arm/docker-27.2.0.tgz
+Arm: ./packages/docker/arm64/docker-27.2.0.tgz
 
 monitor涉及到的镜像：
 见.env变量文件
@@ -135,11 +154,23 @@ modules:
       ......
 ```
 
+### 配置SSH密码（仅多节点 exporter 需要）
+
+当 `installExporters: true` 且 `docker_nodes` 中存在节点时，需要保证目标节点 root 密码一致，推荐仅在首次执行时传入：
+
+```bash
+SSH_PASS='your-password' bash setup.sh
+```
+
+也可以在 `group_vars/all.yml` 中设置 `ssh_pass`。当 `installExporters: false` 时不需要配置 SSH 密码。
+
 ## 安装和使用
 
 ```bash
-bash setup.sh / bash -x setup.sh          
+bash setup.sh
 ```
+
+> 请在 `.env` 中确认 `monitor_host`、`grafana_user`、`grafana_password` 等变量已替换为实际值；请勿在生产环境保留默认占位密码。
 
 ## 面板json文件
 

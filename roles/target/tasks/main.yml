@@ -1,5 +1,6 @@
-- name: generate prometheus targets.json
+---
+- name: Generate Prometheus targets.json
   template:
     src: targets.json.j2
-    dest: ./targets.json
-    mode: '0644'
+    dest: "{{ playbook_dir }}/targets.json"
+    mode: "0644"

@@ -69,7 +69,8 @@ services:
     image: ${blackbox_image}
     container_name: blackbox-exporter
     restart: always
-    network_mode: monitor_network
+    networks:
+      - monitor_network
     ports:
       - "9115:9115"
     volumes:
