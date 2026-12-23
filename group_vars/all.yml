@@ -1,3 +1,24 @@
+# Docker 的数据目录 / Docker data directory
 docker_data_dir: /app/docker_data
-ssh_pass: sulibao
+
+# 目标主机 root 密码，用于首次分发 SSH 公钥；安装完成后建议改用密钥。
+# Root password used when distributing the SSH key for the first time.
+# Leave empty to use existing SSH keys, or export SSH_PASS when running setup.sh.
+ssh_pass: ""
+
+# 是否在 other_nodes 上安装 Docker 和 Docker Compose / Install Docker and Compose on other_nodes
 install_other_docker: false
+
+# Docker 离线包配置 / Docker offline package settings
+docker_version: "27.2.0"
+docker_package_url_x86: "https://sulibao.oss-cn-chengdu.aliyuncs.com/docker/amd/docker-27.2.0.tgz"
+docker_package_url_arm: "https://sulibao.oss-cn-chengdu.aliyuncs.com/docker/arm/docker-27.2.0.tgz"
+# 可选 SHA256 校验值，填写后会强制校验离线包 / Optional SHA256 checksums
+docker_package_sha256_x86: ""
+docker_package_sha256_arm: ""
+
+# 以下开关保持原有默认行为；如不希望修改宿主机安全配置，可改为 false
+# Keep original behavior by default; set to false to preserve host security settings
+manage_firewall: true
+manage_selinux: true
+manage_swap: true
