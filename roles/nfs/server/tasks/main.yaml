@@ -1,18 +1,13 @@
-- name: Remove nfs-utils
-  yum:
-    name: ["nfs-utils"]
-    state: absent
-
+---
 - name: Install nfs-utils
   yum:
-    name: ["nfs-utils"]
+    name: nfs-utils
     state: present
   notify: restart nfs-server
-  ignore_errors: yes
 
 - name: Rebuild initramfs boot
   command: dracut -v -f
-  when:  nfs_ipv6_disabled | bool
+  when: nfs_ipv6_disabled | bool
 
 - name: Ensure NFS share directory
   file:
@@ -21,19 +16,17 @@
     recurse: yes
     owner: root
     group: root
-    mode: 0777
+    mode: "0777"
 
 - name: Append NFS exports
   lineinfile:
     path: /etc/exports
-    regexp: '^{{ nfs_share_dir }}\s+{{ item }}$.*$'
+    regexp: '^{{ nfs_share_dir | regex_escape }}\s+{{ item | regex_escape }}\('
     line: "{{ nfs_share_dir }} {{ item }}(rw,async,insecure,fsid=0,no_auth_nlm,no_subtree_check,no_root_squash,no_all_squash)"
     create: yes
     state: present
   loop: "{{ groups['web_cluster'] }}"
-
-- name: refresh NFS-new_nodes
-  shell: systemctl restart nfs && exportfs -r
+  notify: reload nfs exports
 
 - name: Modify nfs server processes
   lineinfile:
@@ -44,25 +37,28 @@
   notify: restart nfs-server
   ignore_errors: true
 
-- name: copy nfs-iptables.sh
+- name: Copy nfs-iptables.sh
   template:
     src: nfs-iptables.sh.j2
     dest: /usr/local/bin/nfs-iptables.sh
-    mode: 0755
+    mode: "0755"
+  notify: restart nfs-iptables
 
-- name: copy nfs-iptables.service
+- name: Copy nfs-iptables.service
   copy:
     src: nfs-iptables.service
     dest: /etc/systemd/system/nfs-iptables.service
-    mode: 0644
+    mode: "0644"
+  notify: restart nfs-iptables
 
-- name: start nfs-iptables
-  service:
+- name: Start and enable nfs-iptables
+  systemd:
     name: nfs-iptables
     enabled: yes
     state: started
+    daemon_reload: yes
 
-- name: init easy index.html
+- name: Init simple index.html
   copy:
     src: index.html
     dest: "{{ nfs_share_dir }}"

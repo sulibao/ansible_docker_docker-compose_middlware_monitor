@@ -1,0 +1,8 @@
+/log/
+/.ansible_ssh/
+*.retry
+*.swp
+.ansible/
+packages/docker/x86/
+packages/docker/arm/
+packages/docker/arm64/

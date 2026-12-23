@@ -1,18 +1,15 @@
-- name: Remove nfs-utils
-  yum:
-    name: ["nfs-utils"]
-    state: absent
-
+---
 - name: Install nfs-utils
   yum:
-    name: ["nfs-utils"]
-    state: installed
+    name: nfs-utils
+    state: present
 
-- name: Loading sunrpc module
+- name: Load sunrpc module
   command: /usr/sbin/modprobe sunrpc
-  ignore_errors: True
+  changed_when: false
+  failed_when: false
 
-- name: config sunrpc.tcp_slot_table_entries
+- name: Configure sunrpc.tcp_slot_table_entries
   lineinfile:
     path: /etc/sysctl.conf
     regexp: '^sunrpc\.tcp_slot_table_entries\s*='
@@ -20,7 +17,8 @@
     create: yes
   register: sysctl_config
 
-- name: flush sysctl
+- name: Flush sysctl
   command: sysctl -p
   when: sysctl_config.changed
-  ignore_errors: true
+  changed_when: false
+  failed_when: false

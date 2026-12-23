@@ -1,16 +1,29 @@
-- name: install httpd
+---
+- name: Install httpd
   yum:
     name: httpd
     state: present
 
-- name: umount /var/www/html
-  shell: "umount /var/www/html"
-  ignore_errors: yes
-  
-- name: mount dir for httpd
-  ansible.builtin.mount:
+- name: Build NFS mount source from nfs_server group
+  set_fact:
+    nfs_mount_source: "{{ hostvars[groups['nfs_server'][0]].ansible_host | default(groups['nfs_server'][0]) }}:{{ nfs_share_dir }}"
+
+- name: Check current mount on /var/www/html
+  command: findmnt -n -o SOURCE --mountpoint /var/www/html
+  register: www_mount_check
+  changed_when: false
+  failed_when: false
+
+- name: Unmount /var/www/html if mounted from another source
+  command: umount /var/www/html
+  when:
+    - www_mount_check.rc == 0
+    - www_mount_check.stdout | trim != nfs_mount_source
+
+- name: Mount NFS share for httpd
+  mount:
     path: /var/www/html
-    src: "192.168.2.190:{{ nfs_share_dir }}"
+    src: "{{ nfs_mount_source }}"
     fstype: nfs
     opts: defaults,rw
     state: mounted
@@ -18,7 +31,7 @@
   async: 30
   poll: 5
 
-- name: start httpd
+- name: Start and enable httpd
   service:
     name: httpd
     state: started

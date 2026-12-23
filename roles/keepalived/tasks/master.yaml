@@ -1,9 +1,18 @@
-- name: template master conf to dir
+---
+- name: Configure keepalived master
   template:
-    src: keepalived_master.conf.j2
+    src: keepalived.conf.j2
     dest: /etc/keepalived/keepalived.conf
+    mode: "0644"
+  vars:
+    keepalived_conf_state: MASTER
+    keepalived_conf_smtp_server: "{{ keepalived_masterIP }}"
+    keepalived_conf_routerid: "{{ keepalived_master_routerid }}"
+    keepalived_conf_interface: "{{ keepalived_master_interface }}"
+    keepalived_conf_priority: "{{ keepalived_master_priority }}"
+  notify: restart keepalived
 
-- name: start master keepalived
+- name: Start and enable keepalived master
   service:
     name: keepalived
     state: started

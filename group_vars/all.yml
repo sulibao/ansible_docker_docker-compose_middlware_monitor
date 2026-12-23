@@ -1,4 +1,16 @@
+# Docker 数据目录 / Docker data directory (control node bootstrap)
 docker_data_dir: /app/docker_data
+
+# 首次分发 SSH 公钥时使用的 root 密码；留空时可通过 SSH_PASS 环境变量传入
+# Root password used only for initial SSH key distribution.
+# Leave empty and export SSH_PASS when running setup.sh, or use existing SSH keys.
+ssh_pass: ""
+
+# 是否由 setup.sh 关闭控制节点 firewalld；默认保持原有行为
+# Whether setup.sh stops/disables firewalld on the control node (original behavior: true)
+manage_firewall: true
+
+# Keepalived / LVS DR 配置
 keepalived_masterIP: 192.168.2.190
 keepalived_slaveIP: 192.168.2.191
 keepalived_master_routerid: LVS_DEVEL1
@@ -10,9 +22,15 @@ keepalived_master_priority: "100"
 keepalived_slave_priority: "80"
 keepalived_auth_pass: "1111"
 keepalived_vip: 192.168.2.100
+# 虚拟服务端口 / VIP service port
+keepalived_vip_port: "80"
+# Web 节点回环别名网卡 / loopback alias interface on web nodes
+keepalived_lo_interface: "lo:100"
 keepalived_web01: 192.168.2.192
 keepalived_web01_port: "80"
 keepalived_web02: 192.168.2.193
 keepalived_web02_port: "80"
+
+# NFS 配置
 nfs_share_dir: /app/share
 nfs_ipv6_disabled: true

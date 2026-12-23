@@ -1,6 +1,20 @@
 # ansible_keepalived
 This document explains how to use ansible + keepalived (DR) + lvs + nfs + httpd to quickly achieve web load balancing.
 
+## Overall flow
+
+1. `setup.sh` prepares Docker and the Ansible container on the control node and creates the deployment SSH key.
+2. `ssh-access.yml` scans and records target host keys, then distributes the public key to root on every target.
+3. `keepalived.yml`
+   - `all_nodes`: installs `ipvsadm`, `net-tools`, etc. and stops firewalld.
+   - `keepalived_cluster`: builds and installs keepalived 2.2.8 from the offline tarball and disables interface redirects.
+   - `keepalived_master` / `keepalived_slave`: renders MASTER/BACKUP configuration and starts the service.
+   - `web_cluster`: configures ARP sysctls, the `lo:100` loopback alias, and the VIP route for DR mode.
+4. `nfs.yml`
+   - `nfs_server`: installs nfs-utils, configures the share directory, exports, and NFS iptables rules.
+   - `web_cluster`: installs nfs-utils and tunes sunrpc sysctl values.
+5. `httpd.yml`: installs httpd on `web_cluster`, mounts the NFS share from the first host in `nfs_server`, and starts httpd.
+
 ## Example server list
 
 | IP                     | Purpose                          |
@@ -18,25 +32,33 @@ This document explains how to use ansible + keepalived (DR) + lvs + nfs + httpd 
 vim group_vars/all.yml
  
 docker_data_dir: /app/docker_data
+# Root password used only for initial SSH key distribution.
+# Leave empty and pass it through the SSH_PASS environment variable.
+ssh_pass: ""
+# Whether setup.sh stops and disables firewalld on the control node
+manage_firewall: true
 # master
 keepalived_masterIP: 192.168.2.190
 # slave
 keepalived_slaveIP: 192.168.2.191
-# routerid,the values need to be different
-keepalived_master_routerid: LVS_DEVEL1   
+# routerid, the values need to be different
+keepalived_master_routerid: LVS_DEVEL1
 keepalived_slave_routerid: LVS_DEVEL2
-# Network card name. Fill in "master-slave" according to the actual situation
-keepalived_master_interface: ens33    
+# Network card name. Fill in according to the actual environment
+keepalived_master_interface: ens33
 keepalived_slave_interface: ens33
 # Router group ID, master-slave consistency is required
-keepalived_virtual_router_id: "51"   
-# Priority: Main > Subordinate
-keepalived_master_priority: "100"   
+keepalived_virtual_router_id: "51"
+# Priority: master > slave
+keepalived_master_priority: "100"
 keepalived_slave_priority: "80"
-#password, master-slave consistency
-keepalived_auth_pass: "1111"   
-# Required VIP Address Settings
-keepalived_vip: 192.168.2.100    
+# password, master-slave consistency
+keepalived_auth_pass: "1111"
+# Required VIP address and service port
+keepalived_vip: 192.168.2.100
+keepalived_vip_port: "80"
+# Loopback alias interface on web nodes
+keepalived_lo_interface: "lo:100"
 keepalived_web01: 192.168.2.192
 keepalived_web01_port: "80"
 keepalived_web02: 192.168.2.193
@@ -49,13 +71,13 @@ nfs_ipv6_disabled: true
 ### Modify the host list
 
 ```yaml
-[keepalived_master]   
+[keepalived_master]
 192.168.2.190
-[keepalived_slave]  
+[keepalived_slave]
 192.168.2.191
-[keealived_web01]
+[keepalived_web01]
 192.168.2.192
-[keealived_web02]
+[keepalived_web02]
 192.168.2.193
 [nfs_server]
 192.168.2.190
@@ -65,28 +87,46 @@ keepalived_master
 keepalived_slave
 
 [web_cluster:children]
-keealived_web01
-keealived_web02
+keepalived_web01
+keepalived_web02
 
 [all_nodes:children]
 keepalived_master
 keepalived_slave
-keealived_web01
-keealived_web02
+keepalived_web01
+keepalived_web02
 ```
 
-### Modify the setup.sh install file
+### Configure the SSH password
+
+The root password must be the same on all target hosts. You can set `ssh_pass` in `group_vars/all.yml`, or preferably pass it through an environment variable only for the initial run so that no password is committed:
 
 ```sh
-# Server root password. It is required that the passwords for both servers be the same.
-export ssh_pass="sulibao"  
-
+SSH_PASS='your-password' bash setup.sh
 ```
 
-## Install 
+## Install
 
 ```sh
 bash setup.sh
+```
+
+The script prepares Docker/Ansible on the control node and then runs `keepalived.yml`, `nfs.yml`, and `httpd.yml`.
+
+## Useful checks
+
+```bash
+# Keepalived status and LVS rules
+systemctl status keepalived
+ipvsadm -Ln
+
+# VIP loopback alias and route on web nodes
+ip addr show | grep 192.168.2.100
+ip route show 192.168.2.100/32
+
+# NFS exports and httpd mount
+exportfs -v
+mount | grep /var/www/html
 ```
 
 ## Verify the performance of httpd

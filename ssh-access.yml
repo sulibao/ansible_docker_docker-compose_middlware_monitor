@@ -1,35 +1,59 @@
-- hosts: all_nodes
+- name: Prepare controller known_hosts for target hosts
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    local_ssh_dir: "{{ lookup('env', 'HOME') }}/.ssh"
+    local_known_hosts: "{{ local_ssh_dir }}/known_hosts"
+    target_hosts: "{{ groups['all'] | difference(['localhost']) }}"
   tasks:
-  - name: known_hosts file is created if it does not exist
-    shell:
-      "[ ! -d \"~/.ssh/know_host\" ] && mkdir -p ~/.ssh && touch ~/.ssh/known_hosts"
+    - name: Ensure local ssh directory exists
+      file:
+        path: "{{ local_ssh_dir }}"
+        state: directory
+        mode: "0700"
 
-  - name: Delete the existing records for ~/.ssh/known_hosts
-    command: "sed -i '/{{ item }}/d' ~/.ssh/known_hosts"
-    loop: "{{ groups.all | difference(['localhost']) }}"
-    when:
-      - ansible_facts['distribution'] == "CentOS"
+    - name: Ensure known_hosts file exists
+      file:
+        path: "{{ local_known_hosts }}"
+        state: touch
+        mode: "0600"
 
-  - name: Run ssh-keyscan locally
-    command: "ssh-keyscan -f ~/.ssh/id_rsa_ansible.pub   {{ groups.all | difference(['localhost']) | join(' ') }}"
-    delegate_to: localhost
-    register: new_host
-    ignore_errors: yes
+    - name: Remove existing records for target hosts from known_hosts
+      known_hosts:
+        path: "{{ local_known_hosts }}"
+        name: "{{ item }}"
+        state: absent
+      loop: "{{ target_hosts }}"
 
-  - name: Enter the fingerprint of the target host into ~/.ssh/known_hosts
-    lineinfile:
-      dest: ~/.ssh/known_hosts
-      line: "{{ item }}"
-    loop: "{{ new_host.stdout_lines }}"
-    delegate_to: localhost
+    - name: Scan SSH host keys
+      command: "ssh-keyscan -T 10 {{ item }}"
+      loop: "{{ target_hosts }}"
+      register: ssh_keyscan_results
+      changed_when: false
+      failed_when: false
 
-- hosts: "{{ groups.all | difference(['localhost']) }}"
-  gather_facts: no
+    - name: Add scanned host keys to known_hosts
+      lineinfile:
+        path: "{{ local_known_hosts }}"
+        line: "{{ item.1 }}"
+        create: true
+        mode: "0600"
+      loop: "{{ ssh_keyscan_results.results | subelements('stdout_lines', skip_missing=True) }}"
+      when: item.1 is match('^[^#]')
+
+- name: Authorize SSH key on target hosts
+  hosts: all:!localhost
+  gather_facts: false
   remote_user: root
+  vars:
+    ansible_ssh_pass: "{{ ssh_pass | default('') }}"
+    ansible_password: "{{ ssh_pass | default('') }}"
   tasks:
-  - name: Transfer ssh public key to target host
-    authorized_key:
-      user: root
-      state: present
-      key: "{{ lookup('file', '~/.ssh/id_rsa_ansible.pub') }}"
-  - ping:
+    - name: Transfer ssh public key to target host
+      authorized_key:
+        user: root
+        state: present
+        key: "{{ lookup('file', '~/.ssh/id_rsa_ansible.pub') }}"
+    - name: Test SSH connection
+      ping:

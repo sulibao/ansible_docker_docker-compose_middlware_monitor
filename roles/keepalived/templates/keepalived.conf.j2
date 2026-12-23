@@ -7,9 +7,9 @@ global_defs {
      sysadmin@firewall.loc
    }
    notification_email_from Alexandre.Cassen@firewall.loc
-   smtp_server {{ keepalived_masterIP }}
+   smtp_server {{ keepalived_conf_smtp_server }}
    smtp_connect_timeout 30
-   router_id {{ keepalived_master_routerid }}
+   router_id {{ keepalived_conf_routerid }}
    vrrp_skip_check_adv_addr
    vrrp_strict
    vrrp_garp_interval 1
@@ -17,21 +17,21 @@ global_defs {
 }
 
 vrrp_instance VI_1 {
-    state MASTER
-    interface {{ keepalived_master_interface }}
+    state {{ keepalived_conf_state }}
+    interface {{ keepalived_conf_interface }}
     virtual_router_id {{ keepalived_virtual_router_id }}
-    priority {{ keepalived_master_priority }}
+    priority {{ keepalived_conf_priority }}
     advert_int 1
     authentication {
         auth_type PASS
-        auth_pass {{ keepalived_auth_pass }} 
+        auth_pass {{ keepalived_auth_pass }}
     }
     virtual_ipaddress {
         {{ keepalived_vip }}
     }
 }
 
-virtual_server {{ keepalived_vip }} 80 {
+virtual_server {{ keepalived_vip }} {{ keepalived_vip_port }} {
     delay_loop 15
     lb_algo rr
     lb_kind DR
@@ -47,15 +47,14 @@ virtual_server {{ keepalived_vip }} 80 {
             delay_before_retry 4
         }
     }
-    
+
     real_server {{ keepalived_web02 }} {{ keepalived_web02_port }} {
         weight 1
-        TCP_CHECK {              
-            connect_port {{ keepalived_web02_port }} 
-            connect_timeout 3    
-            nb_get_retry 3       
-            delay_before_retry 4 
+        TCP_CHECK {
+            connect_port {{ keepalived_web02_port }}
+            connect_timeout 3
+            nb_get_retry 3
+            delay_before_retry 4
         }
     }
 }
-

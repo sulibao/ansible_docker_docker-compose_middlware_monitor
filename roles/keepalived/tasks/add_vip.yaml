@@ -1,4 +1,5 @@
-- name: add sysctl config
+---
+- name: Add ARP sysctl config
   lineinfile:
     path: /etc/sysctl.conf
     regexp: '^{{ item.regexp }}\s*='
@@ -14,24 +15,41 @@
     - { regexp: 'net.ipv4.conf.lo.arp_announce', line: 'net.ipv4.conf.lo.arp_announce = 2' }
   register: sysctl_config
 
-- name: flush sysctl
+- name: Flush sysctl
   command: sysctl -p
   when: sysctl_config.changed
-  ignore_errors: true
+  changed_when: false
+  failed_when: false
 
-- name: stop old lo:100 connection
-  shell: "ifdown lo:100"  
-  ignore_errors: true
+- name: Check whether VIP loopback alias is already configured
+  shell: "ip -o addr show | grep -q ' {{ keepalived_vip }}/'"
+  register: vip_interface_check
+  changed_when: false
+  failed_when: false
 
-- name: copy netdevice to dir
+- name: Configure VIP loopback alias file
   template:
     src: lo.j2
-    dest: /etc/sysconfig/network-scripts/ifcfg-lo:100
-    mode: 0644
-  become: true
+    dest: "/etc/sysconfig/network-scripts/ifcfg-{{ keepalived_lo_interface }}"
+    mode: "0644"
+  register: vip_interface_config
 
-- name: start lo:100 connection
-  shell: "ifup lo:100"
+- name: Restart VIP loopback alias after configuration change
+  shell: "ifdown {{ keepalived_lo_interface }} || true; ifup {{ keepalived_lo_interface }}"
+  when:
+    - vip_interface_config.changed
+    - vip_interface_check.rc == 0
 
-- name: add route
-  shell: "route add -host {{ keepalived_vip }} dev lo:100" 
+- name: Start VIP loopback alias
+  command: "ifup {{ keepalived_lo_interface }}"
+  when: vip_interface_check.rc != 0
+
+- name: Check whether route to VIP exists
+  command: "ip route show {{ keepalived_vip }}/32"
+  register: vip_route_check
+  changed_when: false
+  failed_when: false
+
+- name: Add route to VIP
+  command: "route add -host {{ keepalived_vip }} dev {{ keepalived_lo_interface }}"
+  when: vip_route_check.stdout | trim | length == 0

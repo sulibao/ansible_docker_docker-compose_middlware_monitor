@@ -1,32 +1,42 @@
+---
 - name: Install the packages needed for compilation
-  become: true
   yum:
-    name: "{{ item }}"
+    name:
+      - gcc
+      - gcc-c++
+      - make
+      - openssl-devel
+      - libnl-devel
     state: present
-  with_items:
-    - gcc
-    - gcc-c++
-    - make
-    - openssl-devel
-    - libnl-devel
   ignore_errors: yes
 
-- name: unarchive keepalived offline package
+- name: Unarchive keepalived offline package
   unarchive:
-    src: files/keepalived-2.2.8.tar.gz
+    src: "keepalived-{{ keepalived_version }}.tar.gz"
     dest: /usr/local/src/
+    creates: "/usr/local/src/keepalived-{{ keepalived_version }}"
 
-- name: install keepalived
+- name: Install keepalived
   shell: |
     ./configure --prefix=/usr/local/keepalived --sysconfdir=/etc --sbindir=/usr/sbin --bindir=/usr/bin
     make
     make install
   args:
-    chdir: /usr/local/src/keepalived-2.2.8
+    chdir: "/usr/local/src/keepalived-{{ keepalived_version }}"
     creates: /usr/sbin/keepalived
   become: true
 
-- name: add sysctl config
+- name: Ensure keepalived config directory exists
+  file:
+    path: /etc/keepalived
+    state: directory
+    mode: "0755"
+
+- name: Select keepalived interface for this host
+  set_fact:
+    keepalived_interface: "{{ keepalived_master_interface if inventory_hostname in groups.get('keepalived_master', []) else keepalived_slave_interface }}"
+
+- name: Add sysctl config
   lineinfile:
     path: /etc/sysctl.conf
     regexp: '^{{ item.regexp }}\s*='
@@ -36,10 +46,11 @@
   loop:
     - { regexp: 'net.ipv4.conf.all.send_redirects', line: 'net.ipv4.conf.all.send_redirects = 0' }
     - { regexp: 'net.ipv4.conf.default.send_redirects', line: 'net.ipv4.conf.default.send_redirects = 0' }
-    - { regexp: 'net.ipv4.conf.ens33.send_redirects', line: 'net.ipv4.conf.ens33.send_redirects = 0' }
+    - { regexp: 'net.ipv4.conf.{{ keepalived_interface }}.send_redirects', line: 'net.ipv4.conf.{{ keepalived_interface }}.send_redirects = 0' }
   register: sysctl_config
 
-- name: flush sysctl
+- name: Flush sysctl
   command: sysctl -p
   when: sysctl_config.changed
-  ignore_errors: true
+  changed_when: false
+  failed_when: false

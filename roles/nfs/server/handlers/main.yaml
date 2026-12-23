@@ -1,7 +1,16 @@
 ---
-
 - name: restart nfs-server
   service:
     name: nfs-server
     state: restarted
     enabled: yes
+
+- name: reload nfs exports
+  command: exportfs -ra
+
+- name: restart nfs-iptables
+  systemd:
+    name: nfs-iptables
+    state: restarted
+    enabled: yes
+    daemon_reload: yes

@@ -1,10 +1,10 @@
-[keepalived_master]   
+[keepalived_master]
 192.168.2.190
-[keepalived_slave]  
+[keepalived_slave]
 192.168.2.191
-[keealived_web01]
+[keepalived_web01]
 192.168.2.192
-[keealived_web02]
+[keepalived_web02]
 192.168.2.193
 [nfs_server]
 192.168.2.190
@@ -14,11 +14,11 @@ keepalived_master
 keepalived_slave
 
 [web_cluster:children]
-keealived_web01
-keealived_web02
+keepalived_web01
+keepalived_web02
 
 [all_nodes:children]
 keepalived_master
 keepalived_slave
-keealived_web01
-keealived_web02
+keepalived_web01
+keepalived_web02

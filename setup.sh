@@ -1,84 +1,206 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
-set -e
-export path=`pwd`
-export capath="/opt/.certs"
-export docker_data=$(awk -F': ' '/docker_data_dir:/ {print $2}' group_vars/all.yml)
-export ansible_log_dir="$path/log"
-export ansible_image_url="registry.cn-chengdu.aliyuncs.com/su03/ansible:latest"
-export docker_package_url_x86="https://sulibao.oss-cn-chengdu.aliyuncs.com/docker/amd/docker-27.2.0.tgz"
-export docker_package_url_arm="https://sulibao.oss-cn-chengdu.aliyuncs.com/docker/arm/docker-27.2.0.tgz"
-export target_file_x86="$path/packages/docker/x86/docker-27.2.0.tgz"
-export target_file_arm="$path/packages/docker/arm/docker-27.2.0.tgz"
-export ssh_pass="sulibao"
-export os_arch=$(uname -m)
+set -Eeuo pipefail
 
-function get_arch_package() {
+path="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+group_vars_file="$path/group_vars/all.yml"
+capath="${CAPATH:-/opt/.certs}"
+ansible_log_dir="$path/log"
+ansible_ssh_dir="${ANSIBLE_SSH_DIR:-$path/.ansible_ssh}"
+ansible_container_name="ansible_sulibao"
+
+function read_yaml_value() {
+  local key="$1"
+  local file="$2"
+  local default_value="${3:-}"
+  local value
+
+  value="$(awk -v key="$key" '
+    $0 ~ "^" key ":[[:space:]]*" {
+      sub("^" key ":[[:space:]]*", "")
+      sub(/\r$/, "")
+      if (substr($0, 1, 1) == "\"" || substr($0, 1, 1) == "\047") {
+        quote = substr($0, 1, 1)
+        rest = substr($0, 2)
+        pos = index(rest, quote)
+        if (pos > 0) {
+          print substr(rest, 1, pos - 1)
+        } else {
+          print rest
+        }
+        exit
+      }
+      sub(/[[:space:]]+#.*$/, "")
+      sub(/[[:space:]]+$/, "")
+      print
+      exit
+    }
+  ' "$file" 2>/dev/null || true)"
+
+  if [ -n "$value" ]; then
+    printf '%s' "$value"
+  else
+    printf '%s' "$default_value"
+  fi
+}
+
+docker_data="${DOCKER_DATA_DIR:-$(read_yaml_value docker_data_dir "$group_vars_file" "/app/docker_data")}"
+ssh_pass="${SSH_PASS:-$(read_yaml_value ssh_pass "$group_vars_file" "")}"
+docker_version="${DOCKER_VERSION:-$(read_yaml_value docker_version "$group_vars_file" "27.2.0")}"
+docker_package_url_x86="${DOCKER_PACKAGE_URL_X86:-$(read_yaml_value docker_package_url_x86 "$group_vars_file" "https://sulibao.oss-cn-chengdu.aliyuncs.com/docker/amd/docker-27.2.0.tgz")}"
+docker_package_url_arm="${DOCKER_PACKAGE_URL_ARM:-$(read_yaml_value docker_package_url_arm "$group_vars_file" "https://sulibao.oss-cn-chengdu.aliyuncs.com/docker/arm/docker-27.2.0.tgz")}"
+docker_package_sha256_x86="${DOCKER_PACKAGE_SHA256_X86:-$(read_yaml_value docker_package_sha256_x86 "$group_vars_file" "")}"
+docker_package_sha256_arm="${DOCKER_PACKAGE_SHA256_ARM:-$(read_yaml_value docker_package_sha256_arm "$group_vars_file" "")}"
+manage_firewall="${MANAGE_FIREWALL:-$(read_yaml_value manage_firewall "$group_vars_file" "true")}"
+ansible_image_url="${ANSIBLE_IMAGE:-registry.cn-chengdu.aliyuncs.com/su03/ansible:latest}"
+
+export docker_data
+
+function is_true() {
+  case "${1,,}" in
+    true|yes|1|on) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+function read_package_url() {
+  case "$1" in
+    x86) printf '%s' "$docker_package_url_x86" ;;
+    arm64) printf '%s' "$docker_package_url_arm" ;;
+  esac
+}
+
+function read_package_sha256() {
+  case "$1" in
+    x86) printf '%s' "$docker_package_sha256_x86" ;;
+    arm64) printf '%s' "$docker_package_sha256_arm" ;;
+  esac
+}
+
+function package_cache_file() {
+  local arch_dir="$1"
+  if [ "$arch_dir" = "arm64" ]; then
+    arch_dir="arm"
+  fi
+  printf '%s/packages/docker/%s/docker-%s.tgz' "$path" "$arch_dir" "$docker_version"
+}
+
+function validate_docker_package() {
+  tar -tzf "$1" >/dev/null 2>&1
+}
+
+function download_docker_package() {
+  local arch="$1"
+  local url
+  local dest
+  local sha
+
+  url="$(read_package_url "$arch")"
+  dest="$(package_cache_file "$arch")"
+
+  if [ -f "$dest" ] && ! validate_docker_package "$dest"; then
+    echo "The file $dest is invalid, removing it."
+    rm -f "$dest"
+  fi
+
+  if [ -f "$dest" ]; then
+    echo "The file $dest already exists, skip download."
+  else
+    if ! command -v curl >/dev/null 2>&1; then
+      echo "curl is required to download the Docker package." >&2
+      return 1
+    fi
+    mkdir -p "$(dirname "$dest")"
+    echo "Downloading $url"
+    if ! curl -fL --retry 3 --connect-timeout 15 -C - -o "$dest" "$url"; then
+      rm -f "$dest"
+      echo "Failed to download the file." >&2
+      return 1
+    fi
+    if ! validate_docker_package "$dest"; then
+      rm -f "$dest"
+      echo "The downloaded Docker package is invalid." >&2
+      return 1
+    fi
+    echo "The file downloaded successfully."
+  fi
+
+  sha="$(read_package_sha256 "$arch")"
+  if [ -n "$sha" ]; then
+    if ! echo "${sha}  ${dest}" | sha256sum -c -; then
+      echo "Checksum verification failed for $dest" >&2
+      return 1
+    fi
+  fi
+}
+
+function detect_arch() {
   if [ -f /etc/redhat-release ]; then
     OS="RedHat"
   elif [ -f /etc/kylin-release ]; then
     OS="kylin"
   else
+    OS="Unknown"
     echo "Unknow linux distribution."
   fi
-  if [[ "$os_arch" == "x86_64" ]]; then
-    ARCH="x86"
-    echo -e "Detected Operating System: $OS, Architecture：X86"
-    mkdir -p $ansible_log_dir
-    if [ -f "$target_file_x86" ]; then
-      echo "The file $target_file_x86 already exists, skip download."
-    else
-      mkdir -p "$(dirname "$target_file_x86")" && \
-      curl -C - -o "$target_file_x86" "$docker_package_url_x86"
-      if [ $? -eq 0 ]; then
-        echo "The file downloaded successfully."
-      else
-        echo "Failed to download the file."
-      fi
-    fi
-  elif [[ "$os_arch" == "aarch64" ]]; then
-    ARCH="arm64"
-    echo -e "Detected Operating System: $OS, Architecture: ARM64"
-    mkdir -p $ansible_log_dir
-    if [ -f "$target_file_arm" ]; then
-      echo "The file $target_file_arm already exists, skip download."
-    else
-      mkdir -p "$(dirname "$target_file_arm")" && \
-      curl -C - -o "$target_file_arm" "$docker_package_url_arm"
-      if [ $? -eq 0 ]; then
-        echo "The file downloaded successfully."
-      else
-        echo "Failed to download the file."
-      fi
-    fi
-  else
-    echo -e "Unsupported architecture detected: $os_arch"
-    exit 1
-  fi
+
+  case "$(uname -m)" in
+    x86_64|amd64)
+      ARCH="x86"
+      echo -e "Detected Operating System: ${OS}, Architecture：X86"
+      ;;
+    aarch64|arm64)
+      ARCH="arm64"
+      echo -e "Detected Operating System: ${OS}, Architecture: ARM64"
+      ;;
+    *)
+      echo -e "Unsupported architecture detected: $(uname -m)" >&2
+      exit 1
+      ;;
+  esac
+}
+
+function get_arch_package() {
+  download_docker_package "$ARCH"
 }
 
 function check_docker() {
   echo "Make sure docker is installed and running."
-  if ! [ -x "$(command -v docker)" ]; then
+  if ! command -v docker >/dev/null 2>&1; then
     echo "docker not find."
     create_docker_group_and_user
     install_docker
-  else
-    echo "docker exists."
+    return
   fi
-  if ! systemctl is-active --quiet docker; then
-    echo "docker is not running."
+
+  echo "docker exists."
+  if systemctl is-active --quiet docker; then
+    echo "docker is running."
+    return
+  fi
+
+  if [ ! -f /usr/lib/systemd/system/docker.service ] && [ ! -f /etc/systemd/system/docker.service ]; then
+    echo "docker service unit not found, will install docker."
     create_docker_group_and_user
     install_docker
-  else
-    echo "docker is running."
+    return
   fi
+
+  echo "docker is not running. Starting docker without overwriting its configuration."
+  if ! getent group docker >/dev/null 2>&1; then
+    groupadd docker
+  fi
+  if ! systemctl start docker; then
+    echo "Failed to start the existing docker service. Please check: systemctl status docker / journalctl -u docker" >&2
+    exit 1
+  fi
+  echo "docker is running."
 }
 
 function check_docker_compose() {
-  if ! [ -x "$(command -v docker-compose)" ]; then
+  if ! command -v docker-compose >/dev/null 2>&1; then
     echo "docker-compose not find."
-    install_docker_compose   
+    install_docker_compose
   else
     echo "docker-compose exist."
   fi
@@ -101,47 +223,73 @@ function create_docker_group_and_user() {
 
 function install_docker() {
   echo "Installing docker."
-  if [[ "$ARCH" == "x86" ]]
-  then
-    export DOCKER_OFFLINE_PACKAGE=$target_file_x86
+  get_arch_package
+
+  local package
+  package="$(package_cache_file "$ARCH")"
+  tar -xzf "$package" -C /usr/bin/ --strip-components=1
+  cp -v -f "$path/packages/docker/docker.service" /usr/lib/systemd/system/
+  mkdir -p /etc/docker
+
+  if command -v envsubst >/dev/null 2>&1; then
+    envsubst '$docker_data' < "$path/packages/docker/daemon.json" > /etc/docker/daemon.json
   else
-    export DOCKER_OFFLINE_PACKAGE=$target_file_arm
+    local escaped_docker_data
+    escaped_docker_data="$(printf '%s' "$docker_data" | sed 's/[\\&|]/\\&/g')"
+    sed "s|\$docker_data|${escaped_docker_data}|g" "$path/packages/docker/daemon.json" > /etc/docker/daemon.json
   fi
-  tar axvf $DOCKER_OFFLINE_PACKAGE -C /usr/bin/ --strip-components=1
-  cp -v -f $path/packages/docker/docker.service /usr/lib/systemd/system/
-  test -d /etc/docker || mkdir -p /etc/docker
-  envsubst '$docker_data' < $path/packages/docker/daemon.json > /etc/docker/daemon.json
-  systemctl stop firewalld
-  systemctl disable firewalld
+
+  if is_true "$manage_firewall"; then
+    systemctl stop firewalld >/dev/null 2>&1 || true
+    systemctl disable firewalld >/dev/null 2>&1 || true
+  fi
+
   systemctl daemon-reload
-  systemctl enable docker.service --now
-  systemctl restart docker || :
-  maxSecond=60
-  for i in $(seq 1 $maxSecond); do
+  systemctl enable docker.service
+  systemctl restart docker || true
+
+  local max_second=60
+  local started=false
+  local i
+  for i in $(seq 1 "$max_second"); do
     if systemctl is-active --quiet docker; then
+      started=true
       break
     fi
     sleep 1
   done
-  if ((i == maxSecond)); then
-    echo "Failed to start the docker server, please check the docker start log."
+
+  if [ "$started" != "true" ]; then
+    echo "Failed to start the docker server, please check the docker start log." >&2
     exit 1
   fi
   echo "Docker has started successfully and the installation is complete."
 }
 
-function install_docker_compose {
+function install_docker_compose() {
   echo "Installing docker-compose."
-  if [[ "$ARCH" == "x86" ]]
-  then
-    export DOCKER_COMPOSE_OFFLINE_PACKAGE=$path/packages/docker-compose/x86/docker-compose-linux-x86_64
-    cp -v -f $DOCKER_COMPOSE_OFFLINE_PACKAGE /usr/local/bin/docker-compose && \
-    chmod 0755 /usr/local/bin/docker-compose
-  else
-    export DOCKER_COMPOSE_OFFLINE_PACKAGE=$path/packages/docker-compose/arm/docker-compose-linux-aarch64
-    cp -v -f $DOCKER_COMPOSE_OFFLINE_PACKAGE /usr/local/bin/docker-compose && \
-    chmod 0755 /usr/local/bin/docker-compose
+
+  local package
+  case "$ARCH" in
+    x86)
+      package="$path/packages/docker-compose/x86/docker-compose-linux-x86_64"
+      ;;
+    arm64)
+      package="$path/packages/docker-compose/arm64/docker-compose-linux-aarch64"
+      ;;
+    *)
+      echo "Unsupported architecture detected: $ARCH" >&2
+      exit 1
+      ;;
+  esac
+
+  if [ ! -f "$package" ]; then
+    echo "docker-compose package not found: $package" >&2
+    exit 1
   fi
+
+  cp -v -f "$package" /usr/local/bin/docker-compose
+  chmod 0755 /usr/local/bin/docker-compose
 }
 
 function pull_ansible_image() {
@@ -150,55 +298,133 @@ function pull_ansible_image() {
   echo -e "Pulled ansible image."
 }
 
+function container_exists() {
+  docker inspect "$ansible_container_name" >/dev/null 2>&1
+}
+
 function ensure_ansible() {
   echo -e "Checking the status of the ansible."
-  if test -z "$(docker ps -a | grep ansible_sulibao)"; then
+  mkdir -p "$ansible_log_dir" "$ansible_ssh_dir"
+  chmod 700 "$ansible_ssh_dir"
+
+  if ! container_exists; then
     echo -e "Ansible is not running, will run."
     run_ansible
   else
-    echo -e "Ansible is running, will restart."
-    docker restart ansible_sulibao
+    local mounted_ssh_dir
+    mounted_ssh_dir="$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/root/.ssh"}}{{.Source}}{{end}}{{end}}' "$ansible_container_name" 2>/dev/null || true)"
+    if [ "$mounted_ssh_dir" != "$ansible_ssh_dir" ]; then
+      echo -e "Ansible container configuration changed, recreating."
+      docker rm -f "$ansible_container_name" >/dev/null
+      run_ansible
+    else
+      echo -e "Ansible is running, will restart."
+      docker restart "$ansible_container_name" >/dev/null
+    fi
+  fi
+
+  local ready=false
+  local i
+  for i in $(seq 1 30); do
+    if [ "$(docker inspect --format '{{.State.Running}}' "$ansible_container_name" 2>/dev/null || true)" = "true" ]; then
+      ready=true
+      break
+    fi
+    sleep 1
+  done
+  if [ "$ready" != "true" ]; then
+    echo "Ansible container failed to start." >&2
+    exit 1
   fi
 }
 
 function run_ansible() {
   echo -e "Installing Ansible container."
-  docker run --name ansible_sulibao --network="host" --workdir=$path -d -e LANG=C.UTF-8 -e ssh_password=$ssh_pass --restart=always -v /etc/localtime:/etc/localtime:ro -v ~/.ssh:/root/.ssh -v $path:$path -v "$capath":"$capath" "$ansible_image_url" sleep 31536000
+  local -a docker_args=(
+    run --name "$ansible_container_name"
+    --label managed-by=ansible-docker-setup
+    --network=host
+    --workdir "$path"
+    -d
+    -e LANG=C.UTF-8
+  )
+  if [ -n "$ssh_pass" ]; then
+    docker_args+=(-e "ssh_password=$ssh_pass")
+  fi
+  docker_args+=(
+    --restart=always
+    -v /etc/localtime:/etc/localtime:ro
+    -v "$ansible_ssh_dir:/root/.ssh"
+    -v "$path:$path"
+    -v "$capath:$capath"
+    "$ansible_image_url"
+    sleep 31536000
+  )
+
+  docker "${docker_args[@]}" >/dev/null
   echo -e "Installed Ansible container."
 }
 
-function  create_ssh_key(){
+function create_ssh_key() {
   echo -e "Creating sshkey."
-  docker exec -i ansible_sulibao /bin/sh -c 'echo -e "y\n"|ssh-keygen -t rsa -N "" -C "deploy@ansible" -f ~/.ssh/id_rsa_ansible -q'
+  docker exec -i "$ansible_container_name" /bin/sh -c '
+    if [ ! -f ~/.ssh/id_rsa_ansible ] || [ ! -f ~/.ssh/id_rsa_ansible.pub ]; then
+      rm -f ~/.ssh/id_rsa_ansible ~/.ssh/id_rsa_ansible.pub
+      ssh-keygen -t rsa -N "" -C "deploy@ansible" -f ~/.ssh/id_rsa_ansible -q
+    fi
+  '
   echo -e "\nCreated sshkey."
 }
 
 function copy_ssh_key() {
   echo -e "Copying sshkey."
-  docker exec -i ansible_sulibao /bin/sh -c "cd $path && ansible-playbook ssh-access.yml -e ansible_ssh_pass=$ssh_pass"  
+  if [ -z "$ssh_pass" ]; then
+    echo "ssh_pass is empty. Set ssh_pass in group_vars/all.yml or export SSH_PASS." >&2
+    exit 1
+  fi
+
+  mkdir -p "$ansible_log_dir"
+  local vars_file
+  vars_file="$(mktemp "$ansible_log_dir/ssh-vars.XXXXXX")"
+  chmod 600 "$vars_file"
+  local escaped_ssh_pass="${ssh_pass//\'/\'\'}"
+  printf "ansible_ssh_pass: '%s'\n" "$escaped_ssh_pass" > "$vars_file"
+  printf "ansible_password: '%s'\n" "$escaped_ssh_pass" >> "$vars_file"
+
+  local rc=0
+  docker exec -i -w "$path" "$ansible_container_name" ansible-playbook ssh-access.yml -e "@$vars_file" || rc=$?
+  rm -f "$vars_file"
+  if [ "$rc" -ne 0 ]; then
+    return "$rc"
+  fi
   echo -e "\nCopied sshkey."
 }
 
 function install_keepalived() {
   echo -e "Installing keepalived."
-  docker exec -i ansible_sulibao /bin/sh -c "cd $path && ansible-playbook keepalived.yml -e ansible_ssh_pass=$ssh_pass"
+  docker exec -i -w "$path" "$ansible_container_name" ansible-playbook keepalived.yml
   echo -e "\nInstalled keepalived."
 }
 
 function install_nfs() {
   echo -e "Installing nfs."
-  docker exec -i ansible_sulibao /bin/sh -c "cd $path && ansible-playbook nfs.yml -e ansible_ssh_pass=$ssh_pass"
+  docker exec -i -w "$path" "$ansible_container_name" ansible-playbook nfs.yml
   echo -e "\nInstalled nfs."
 }
 
 function install_httpd() {
   echo -e "Installing httpd."
-  docker exec -i ansible_sulibao /bin/sh -c "cd $path && ansible-playbook httpd.yml -e ansible_ssh_pass=$ssh_pass"
+  docker exec -i -w "$path" "$ansible_container_name" ansible-playbook httpd.yml
   echo -e "\nInstalled httpd."
 }
 
 function main() {
-  get_arch_package
+  if [ "$(id -u)" -ne 0 ]; then
+    echo "This script must be run as root." >&2
+    exit 1
+  fi
+
+  detect_arch
   check_docker
   check_docker_compose
   pull_ansible_image
@@ -210,4 +436,4 @@ function main() {
   install_httpd
 }
 
-main
+main "$@"
