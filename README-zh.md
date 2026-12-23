@@ -14,19 +14,42 @@
 
 ![](https://i-blog.csdnimg.cn/direct/5046d57775684d5d8a9b6e92e3e6afa6.png)
 
+## 整体部署流程
+
+1. `setup.sh` 在控制节点准备 Docker、Docker Compose、Ansible 容器，并生成部署 SSH 密钥。
+2. `ssh-access.yml` 扫描并记录主机指纹，向所有 Redis 节点 root 分发公钥。
+3. `docker.yml` 在 `redis_slave` 组节点安装 Docker 和 Docker Compose（`redis_master` 为控制节点，由 `setup.sh` 安装）。
+4. `redis.yml`
+   - `redis`：配置 `vm.overcommit_memory` 和 `net.core.somaxconn`。
+   - `redis_master`：部署 `redis-master` 和 `redis-sentinel` 容器。
+   - `redis_slave1`：部署 `redis-slave1` 和 `redis-sentinel` 容器，指向初始 master。
+   - `redis_slave2`：部署 `redis-slave2` 和 `redis-sentinel` 容器，指向初始 master。
+5. 每台机器运行一个 Redis 实例和一个 Sentinel 实例，均使用 host 网络，Sentinel 监控 `mymaster` 并在故障时自动切换主从。
+
 ## 安装前
 
 ### 修改变量文件group_vars/all.yml
 
 ```yaml
-vim group_vars/all.yml
- 
-docker_data_dir: /app/docker_data   #docker数据目录
-data_dir: /app     #redis数据目录
-redis_sentinel_port: 26379    #sentinel端口
-redis_pass: "sulibao"     #redis认证密码
-image_redis: "registry.cn-chengdu.aliyuncs.com/su03/redis:7.2.7"   #redis和sentinel的镜像
+docker_data_dir: /app/docker_data   # docker数据目录
+ssh_pass: ""                        # 首次分发公钥使用的root密码，推荐用 SSH_PASS 环境变量传入
+manage_firewall: true               # 是否由 setup.sh 关闭控制节点 firewalld
+
+data_dir: /app                      # redis配置和数据目录
+redis_port: 6379                    # redis服务端口
+redis_sentinel_port: 26379          # sentinel端口
+redis_pass: "{{ lookup('env', 'REDIS_PASS') | default('sulibao', true) }}"  # redis认证密码，可用 REDIS_PASS 覆盖
+image_redis: "registry.cn-chengdu.aliyuncs.com/su03/redis:7.2.7"            # redis和sentinel的镜像
+
+# 可选：Docker 离线包配置，默认值即可
+docker_version: "27.2.0"
+docker_package_url_x86: "https://su-package.oss-cn-chengdu.aliyuncs.com/docker/amd/docker-27.2.0.tgz"
+docker_package_url_arm: "https://su-package.oss-cn-chengdu.aliyuncs.com/docker/arm64/docker-27.2.0.tgz"
+docker_package_sha256_x86: ""
+docker_package_sha256_arm: ""
 ```
+
+> 生产环境请通过 `REDIS_PASS` 或修改 `redis_pass` 使用更强的密码。
 
 ### 修改主机清单
 
@@ -49,18 +72,36 @@ redis_slave1
 redis_slave2
 ```
 
-### 修改setup.sh安装脚本
+### 配置SSH密码
+
+三台服务器的 root 密码需要一致。推荐只在首次执行时通过环境变量传入，避免把密码写入仓库：
 
 ```sh
-
-export ssh_pass="sulibao"  #服务器root密码，这里要求三台服务器密码一致
-
+export SSH_PASS='your-password'
+bash setup.sh
 ```
+
+也可以在 `group_vars/all.yml` 中设置 `ssh_pass`。
 
 ## 安装
 
 ```sh
 bash setup.sh
+```
+
+脚本会依次准备控制节点 Docker/Ansible 容器、分发 SSH 公钥、为从节点安装 Docker/Compose，并执行 `redis.yml`。
+
+## 常用检查
+
+```bash
+# 查看容器状态
+docker ps
+
+# 查看 Redis 角色（默认密码 sulibao，可通过 redis_pass 修改）
+docker exec -it redis-master redis-cli -a sulibao role
+
+# 查看 Sentinel 状态
+docker exec -it redis-sentinel redis-cli -p 26379 sentinel masters
 ```
 
 ## 验证redis-master故障转移

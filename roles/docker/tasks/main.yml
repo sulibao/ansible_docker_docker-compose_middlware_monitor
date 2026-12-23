@@ -1,61 +1,113 @@
-- name:  stop firewalld
-  command:
-    "systemctl stop firewalld"
-  ignore_errors: yes
+---
+- name: Stop and disable firewalld
+  service:
+    name: firewalld
+    state: stopped
+    enabled: false
+  when: manage_firewall | bool
+  failed_when: false
 
 - name: Set SELinux in permissive mode (effectively disabling it)
-  shell:
-    "{{ item }}"
-  ignore_errors: yes
-  with_items:
-  - setenforce 0
-  - sed -i 's/^SELINUX=enforcing$/SELINUX=permissive/' /etc/selinux/config
-  - swapoff -a
-  - sed -i 's/.*swap.*/#&/' /etc/fstab
+  shell: |
+    if command -v setenforce >/dev/null 2>&1; then
+      setenforce 0 || true
+    fi
+    if [ -f /etc/selinux/config ]; then
+      sed -i 's/^SELINUX=enforcing$/SELINUX=permissive/' /etc/selinux/config
+    fi
+  args:
+    executable: /bin/bash
+  when: manage_selinux | bool
+  changed_when: false
+  failed_when: false
 
-- name: ensure dir for daemon.json
+- name: Disable swap at runtime
+  command: swapoff -a
+  when: manage_swap | bool
+  changed_when: false
+  failed_when: false
+
+- name: Disable swap in /etc/fstab
+  replace:
+    path: /etc/fstab
+    regexp: '^([^#].*swap.*)$'
+    replace: '#\1'
+  when: manage_swap | bool
+  failed_when: false
+
+- name: Ensure docker group exists
+  group:
+    name: docker
+    state: present
+
+- name: Ensure docker directories exist
   file:
-    path: /etc/docker
+    path: "{{ item }}"
     state: directory
     mode: "0755"
+  loop:
+    - /etc/docker
+    - "{{ docker_data_dir }}"
 
-- name: unarchive file
+- name: Validate supported architecture
+  fail:
+    msg: "Unsupported architecture: {{ ansible_architecture }}"
+  when: ansible_architecture not in ['x86_64', 'aarch64']
+
+- name: Select docker offline package
+  set_fact:
+    docker_package_arch: "{{ 'x86' if ansible_architecture == 'x86_64' else 'arm64' }}"
+    docker_offline_package: "{{ ('x86/docker-' if ansible_architecture == 'x86_64' else 'arm64/docker-') ~ docker_version ~ '.tgz' }}"
+    docker_package_url: "{{ docker_package_url_x86 if ansible_architecture == 'x86_64' else docker_package_url_arm }}"
+    docker_package_sha256: "{{ docker_package_sha256_x86 if ansible_architecture == 'x86_64' else docker_package_sha256_arm }}"
+
+- name: Ensure docker offline package directory exists on controller
+  file:
+    path: "{{ role_path }}/files/{{ docker_package_arch }}"
+    state: directory
+    mode: "0755"
+  delegate_to: localhost
+  become: false
+
+- name: Ensure docker offline package is available on controller
+  get_url:
+    url: "{{ docker_package_url }}"
+    dest: "{{ role_path }}/files/{{ docker_offline_package }}"
+    checksum: "{{ ('sha256:' ~ docker_package_sha256) if (docker_package_sha256 | default('') | length > 0) else omit }}"
+    mode: "0644"
+  delegate_to: localhost
+  become: false
+
+- name: Extract docker binaries
   unarchive:
-    src: "{{ item }}"
+    src: "{{ docker_offline_package }}"
     dest: /usr/bin
     remote_src: false
     extra_opts:
       - --strip-components=1
-  with_items:
-    - "x86/docker-27.2.0.tgz"
-  when: "ansible_architecture == 'x86_64'"
 
-- name: unarchive file
-  unarchive:
-    src: "{{ item }}"
-    dest: /usr/bin
-    remote_src: false
-    extra_opts:
-      - --strip-components=1
-  with_items:
-    - "arm64/docker-27.2.0.tgz"
-  when: "ansible_architecture == 'aarch64'"
-
-- name: template file
+- name: Install docker systemd unit
   template:
-    src: "{{ item }}"
+    src: docker.service.j2
     dest: /usr/lib/systemd/system/docker.service
-  with_items:
-    - docker.service.j2 
+    mode: "0644"
+  notify:
+    - Reload systemd
+    - Restart docker
 
-- name: template file daemon
+- name: Configure docker daemon
   template:
-    src: "{{ item }}"
+    src: daemon.json.j2
     dest: /etc/docker/daemon.json
-  with_items:
-    - daemon.json.j2 
+    mode: "0644"
+  notify:
+    - Restart docker
 
-- name: restart docker
-  service:
+- name: Apply docker configuration changes
+  meta: flush_handlers
+
+- name: Ensure docker is enabled and running
+  systemd:
     name: docker.service
     state: started
+    enabled: true

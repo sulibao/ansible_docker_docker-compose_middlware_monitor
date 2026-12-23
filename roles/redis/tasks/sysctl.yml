@@ -1,13 +1,24 @@
-- name: add vm.overcommit_memory config
+---
+- name: Add vm.overcommit_memory config
   lineinfile:
     path: /etc/sysctl.conf
+    regexp: '^vm\.overcommit_memory\s*='
     line: "vm.overcommit_memory = 1"
+    create: yes
     state: present
-- name: add net.core.somaxconn config
+  register: sysctl_overcommit
+
+- name: Add net.core.somaxconn config
   lineinfile:
     path: /etc/sysctl.conf
+    regexp: '^net\.core\.somaxconn\s*='
     line: "net.core.somaxconn = 511"
+    create: yes
     state: present
+  register: sysctl_somaxconn
 
-- name: refresh sysctl.conf
-  shell: "sysctl -p"
+- name: Refresh sysctl.conf
+  command: sysctl -p
+  when: sysctl_overcommit.changed or sysctl_somaxconn.changed
+  changed_when: false
+  failed_when: false

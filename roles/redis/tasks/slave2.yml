@@ -1,20 +1,9 @@
-- name: ensure dir for redis
-  file:
-    path: "{{ data_dir }}/redis/"
-    state: directory
-    mode: "0755" 
-
-- name: template file
-  template:
-    src: "{{ item }}"
-    dest: "{{ data_dir }}/redis/{{ item | splitext | first }}"
-    mode: "0755"
-  with_items:
-    - docker-compose-slave2.yml.j2
-    - redis-slave2.conf.j2
-    - sentinel-3.conf.j2
-
-- name: install redisr slave2
-  shell: "docker-compose -f docker-compose-slave2.yml up -d"
-  args:
-    chdir: "{{ data_dir }}/redis"
+---
+- name: Deploy Redis slave2
+  include_tasks: deploy.yml
+  vars:
+    redis_compose_file: docker-compose-slave2.yml
+    redis_config_file: redis-slave2.conf
+    sentinel_config_file: sentinel-3.conf
+    redis_container_name: redis-slave2
+    redis_replica: true

@@ -1,0 +1,29 @@
+---
+- name: Ensure redis directory exists
+  file:
+    path: "{{ data_dir }}/redis"
+    state: directory
+    mode: "0755"
+
+- name: Render Redis configuration
+  template:
+    src: redis.conf.j2
+    dest: "{{ data_dir }}/redis/{{ redis_config_file }}"
+    mode: "0644"
+
+- name: Render Sentinel configuration
+  template:
+    src: sentinel.conf.j2
+    dest: "{{ data_dir }}/redis/{{ sentinel_config_file }}"
+    mode: "0644"
+
+- name: Render Redis docker-compose file
+  template:
+    src: docker-compose.yml.j2
+    dest: "{{ data_dir }}/redis/{{ redis_compose_file }}"
+    mode: "0644"
+
+- name: Start Redis and Sentinel containers
+  command: "docker-compose -f {{ redis_compose_file }} up -d"
+  args:
+    chdir: "{{ data_dir }}/redis"
